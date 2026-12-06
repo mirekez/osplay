@@ -1,4 +1,7 @@
 #define OSPLAY_RV64
+#define OSPLAY_ROCKET
+#define OSPLAY_VENUS
+#include <osplay/kernel.hpp>
 #include <osplay/memory/flat_mappings.hpp>
 #include <osplay/abi/venus.hpp>
 #include <support/test.hpp>
@@ -6,6 +9,8 @@
 int main() {
   using namespace osplay;
   test::Suite suite{"kernel/flat_mappings_rv64"};
+  OSPLAY_CHECK(suite, user_memory.contains(0x41800000, 11 * 1024 * 1024));
+  OSPLAY_CHECK(suite, !user_memory.contains(0x43000000, 1));
   abi::venus::InitializedMemory initialized{0x3130304d454d504fULL, 4096, 1352, 4096};
   OSPLAY_CHECK(suite, initialized.valid());
   initialized.magic = 0;

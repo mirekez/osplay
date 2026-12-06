@@ -27,8 +27,13 @@ extern u32 user_heap_end;
 // The installed RV64 glibc uses medlow: keep flat userspace below 2 GiB.
 inline constexpr u32 ram_begin = 0x40000000;
 inline constexpr u32 user_begin = 0x41000000;
+#if defined(OSPLAY_RV64) && defined(OSPLAY_ROCKET) && defined(OSPLAY_VENUS)
+// On Venus, DRAM is available up to the HTIF mailbox at 0x43000000.
+inline constexpr u32 user_end = 0x43000000;
+#else
 inline constexpr u32 user_end = 0x42000000;
-inline constexpr u32 user_stack_top = 0x41fff000;
+#endif
+inline constexpr u32 user_stack_top = user_end - 0x1000;
 #else
 inline constexpr u32 ram_begin = 0x80000000;
 inline constexpr u32 user_begin = 0x81000000;
