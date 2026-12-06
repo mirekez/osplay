@@ -36,6 +36,7 @@ DROPBEAR_VERSION := 2026.94
 DROPBEAR_SHA256 := e098034a843699200c8c977a991fff73159735bf795d5f72ef672c41a6b1ae81
 DROPBEAR_REPOSITORY ?= https://matt.ucc.asn.au/dropbear/releases
 DROPBEAR_REFERENCE ?=
+DROPBEAR_RELEASE := $(BUILD)/dropbear-release-$(DROPBEAR_VERSION)-$(DROPBEAR_SHA256)
 DROPBEAR_SOURCE := $(BUILD)/dropbear-source
 DROPBEAR := $(DROPBEAR_SOURCE)/dropbear
 DROPBEAR_CONFIG := config/dropbear_localoptions.h
@@ -68,7 +69,7 @@ check-linux-toolchain:
 	@OSPLAY_USER_XLEN=$(OSPLAY_USER_XLEN) OSPLAY_VEXRISCV=$(OSPLAY_VEXRISCV) bash check_linux_toolchain.sh '$(RISCV_LINUX_PREFIX)'
 
 $(BUSYBOX_SOURCE)/.source-ready $(STRESS_NG_SOURCE)/.source-ready \
-  $(DROPBEAR_SOURCE)/.source-ready: | check-linux-toolchain
+  $(DROPBEAR_RELEASE)/.source-ready: | check-linux-toolchain
 
 all: rootfs
 
@@ -121,17 +122,17 @@ $(STRESS_NG): $(STRESS_NG_SOURCE)/.source-ready
 	grep -E -q 'LOAD +0x[0-9a-f]+ +0x0*$(subst 0x,,$(STRESS_NG_ADDRESS))' \
 		$(STRESS_NG_SOURCE)/program-headers.txt
 
-$(DROPBEAR_SOURCE)/.source-ready: download_dropbear.sh
+$(DROPBEAR_RELEASE)/.source-ready: download_dropbear.sh
 	@mkdir -p $(BUILD)
 	DROPBEAR_REFERENCE='$(DROPBEAR_REFERENCE)' \
 	DROPBEAR_REPOSITORY='$(DROPBEAR_REPOSITORY)' \
-		./download_dropbear.sh $(DROPBEAR_SOURCE) $(DROPBEAR_VERSION) \
+		./download_dropbear.sh $(DROPBEAR_RELEASE) $(DROPBEAR_VERSION) \
 		$(DROPBEAR_SHA256)
 
-$(DROPBEAR): Makefile $(DROPBEAR_SOURCE)/.source-ready $(DROPBEAR_CONFIG) \
+$(DROPBEAR): Makefile $(DROPBEAR_RELEASE)/.source-ready $(DROPBEAR_CONFIG) \
 		$(DROPBEAR_PATCH) $(DROPBEAR_SFTP) \
 		build_dropbear.sh
-	./build_dropbear.sh $(DROPBEAR_SOURCE) $(RISCV_LINUX_PREFIX) \
+	./build_dropbear.sh $(DROPBEAR_RELEASE) $(DROPBEAR_SOURCE) $(RISCV_LINUX_PREFIX) \
 		$(DROPBEAR_ADDRESS) $(LLVM_READELF) $(JOBS) $(DROPBEAR_CONFIG) \
 		$(DROPBEAR_PATCH)
 

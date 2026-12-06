@@ -12,23 +12,25 @@ expected_sha256="$3"
 reference="${DROPBEAR_REFERENCE:-}"
 repository="${DROPBEAR_REPOSITORY:-https://matt.ucc.asn.au/dropbear/releases}"
 
-if [[ -e "$destination" ]]; then
-  echo "Dropbear destination already exists: $destination" >&2
-  exit 1
+if [[ -f "$destination/.source-ready" ]]; then
+  touch "$destination/.source-ready"
+  exit 0
 fi
 
 mkdir -p "$(dirname "$destination")"
 archive="$(mktemp /tmp/osplay-dropbear.XXXXXX.tar.bz2)"
+staging=
 cleanup() {
   rm -f "$archive"
+  if [[ -n "$staging" ]]; then rm -rf -- "$staging"; fi
 }
 trap cleanup EXIT
+staging="$(mktemp -d "$destination.unpack.XXXXXXXX")"
 
 if [[ -n "$reference" && -d "$reference" ]]; then
-  mkdir -p "$destination"
   tar -C "$reference" --exclude=.git --exclude=obj \
     --exclude='*.o' --exclude=dropbear --exclude=dropbearmulti \
-    -cf - . | tar -C "$destination" -xf -
+    -cf - . | tar -C "$staging" -xf -
 else
   if [[ -n "$reference" ]]; then
     cp "$reference" "$archive"
@@ -43,8 +45,10 @@ else
     echo "actual:   $actual_sha256" >&2
     exit 1
   fi
-  mkdir -p "$destination"
-  tar -xjf "$archive" --strip-components=1 -C "$destination"
+  tar -xjf "$archive" --strip-components=1 -C "$staging"
 fi
 
-touch "$destination/.source-ready"
+touch "$staging/.source-ready"
+if ! mv -T -- "$staging" "$destination"; then
+  test -f "$destination/.source-ready"
+fi
