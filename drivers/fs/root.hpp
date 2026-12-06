@@ -65,6 +65,7 @@ void loop_close(u32 index);
 [[nodiscard]] Error unmount(const char* target);
 [[nodiscard]] bool mount_contains(const char* path);
 [[nodiscard]] const char* mount_table();
+[[nodiscard]] Result<ext4::Geometry> geometry(const Node& node);
 [[nodiscard]] bool read_only(const Node& node);
 [[nodiscard]] Error retain(const Node& node);
 void release(const Node& node);

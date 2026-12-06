@@ -81,6 +81,11 @@ i32 mount_disk(const char *type = "ext4", u32 flags = 0) {
                           text(type, user_begin + 512), flags, 0);
 }
 i32 unmount_disk() { return unmount_filesystem(text("/mnt"), 0); }
+Statfs filesystem_stats(test::Suite &suite, const char *path) {
+  constexpr u32 output = user_begin + 4096;
+  OSPLAY_CHECK(suite, write_statfs(text(path), output) == 0);
+  return *reinterpret_cast<const Statfs *>(output);
+}
 } // namespace
 int main() {
   test::Suite suite{"kernel/loop_mount"};
@@ -98,6 +103,21 @@ int main() {
     reset_descriptors();
     disk_bytes = original;
     OSPLAY_CHECK(suite, root::initialize());
+    const auto root_stats = filesystem_stats(suite, "/");
+    OSPLAY_CHECK(suite,
+                 root_stats.type == 0xef53 && root_stats.blocks == 8192 &&
+                     root_stats.fragment_size == 1024 &&
+                     root_stats.available_blocks < root_stats.free_blocks);
+    const auto proc_stats = filesystem_stats(suite, "/proc");
+    const auto sys_stats = filesystem_stats(suite, "/sys/kernel/osrelease");
+    OSPLAY_CHECK(suite, proc_stats.type == 0x9fa0 && proc_stats.blocks == 0 &&
+                            (proc_stats.flags & 1) != 0);
+    OSPLAY_CHECK(suite, sys_stats.type == 0x62656572 && sys_stats.blocks == 0 &&
+                            (sys_stats.flags & 1) != 0);
+    OSPLAY_CHECK(suite,
+                 write_statfs(text("/missing"), user_begin + 4096) == -2);
+    OSPLAY_CHECK(suite, write_statfs(text("/"), user_end) == -14);
+    OSPLAY_CHECK(suite, write_statfs(user_end, user_begin + 4096) == -14);
     const auto payload = image(format);
     OSPLAY_CHECK(suite, root::create("/disk", payload.data(), payload.size()) ==
                             Error::none);
@@ -181,6 +201,9 @@ int main() {
     OSPLAY_CHECK(suite, !root::lookup("/mnt/hidden"));
     OSPLAY_CHECK(suite, root::lookup("/mnt-other")->filesystem == 0);
     OSPLAY_CHECK(suite, root::lookup("/mnt")->filesystem == 1);
+    const auto mounted_stats = filesystem_stats(suite, "/mnt");
+    OSPLAY_CHECK(suite, mounted_stats.blocks == 1024 &&
+                            mounted_stats.fsid[0] != root_stats.fsid[0]);
     root::Node visited;
     const auto remember = [](void *context, const root::Entry &entry) {
       *static_cast<root::Node *>(context) = entry.node;
@@ -215,8 +238,15 @@ int main() {
                  root::move("/mnt/hello", "/outside") == Error::cross_device);
     OSPLAY_CHECK(suite, root::mkdir("/mnt/sub", 0755) == Error::none);
     std::vector<u8> big(32768, 0x7b);
+    const auto before_write = filesystem_stats(suite, "/mnt/sub");
     OSPLAY_CHECK(suite, root::create("/mnt/big", big.data(), big.size()) ==
                             Error::none);
+    const auto after_write = filesystem_stats(suite, "/mnt/big");
+    // ext2 uses an indirect block for a file larger than 12 blocks.
+    const u64 allocated = std::strcmp(format, "loop.ext2") == 0 ? 33 : 32;
+    OSPLAY_CHECK(suite,
+                 after_write.available_blocks + allocated == before_write.available_blocks &&
+                     after_write.free_inodes + 1 == before_write.free_inodes);
     auto big_file = *root::lookup("/mnt/big");
     std::vector<u8> big_read(big.size());
     const auto received =
@@ -224,6 +254,10 @@ int main() {
     OSPLAY_CHECK(suite, received && *received == big.size() && big_read == big);
     OSPLAY_CHECK(suite, root::truncate(big_file, 0) == Error::none);
     OSPLAY_CHECK(suite, root::remove("/mnt/big") == Error::none);
+    const auto after_remove = filesystem_stats(suite, "/mnt");
+    OSPLAY_CHECK(suite,
+                 after_remove.available_blocks == before_write.available_blocks &&
+                     after_remove.free_inodes == before_write.free_inodes);
     const i32 opened = open_file("/mnt/hello", 0);
     OSPLAY_CHECK(suite, opened >= 3 && unmount_disk() == -16);
     const i32 duplicated = osplay::fcntl(opened, 0, 3);
@@ -240,6 +274,7 @@ int main() {
     OSPLAY_CHECK(suite, unmount_disk() == 0);
     OSPLAY_CHECK(suite, root::lookup("/mnt/hidden"));
     OSPLAY_CHECK(suite, mount_disk("ext4", 1) == 0);
+    OSPLAY_CHECK(suite, (filesystem_stats(suite, "/mnt").flags & 1) != 0);
     OSPLAY_CHECK(suite, !root::read(stale, 0, big_read.data(), 1));
     const auto hello = *root::lookup("/mnt/hello");
     u8 buffer[64]{};

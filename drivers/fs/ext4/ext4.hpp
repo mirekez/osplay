@@ -49,6 +49,7 @@ struct Geometry {
   u32 compatible_features{};
   u32 incompatible_features{};
   u32 read_only_features{};
+  u64 reserved_blocks{};
   u64 free_blocks{};
   u32 free_inodes{};
   u32 first_inode{};
@@ -138,6 +139,7 @@ class Volume {
     geometry.compatible_features = little_u32(superblock + 0x5c);
     geometry.incompatible_features = little_u32(superblock + 0x60);
     geometry.read_only_features = little_u32(superblock + 0x64);
+    geometry.reserved_blocks = little_u32(superblock + 0x08);
     geometry.free_blocks = little_u32(superblock + 0x0c);
     geometry.free_inodes = little_u32(superblock + 0x10);
     geometry.first_inode = revision == 0 ? 11 : little_u32(superblock + 0x54);
@@ -183,6 +185,8 @@ class Volume {
       geometry.descriptor_size = 32;
     }
     if (feature_64_bit) {
+      geometry.reserved_blocks |=
+          static_cast<u64>(little_u32(superblock + 0x154)) << 32;
       geometry.free_blocks |=
           static_cast<u64>(little_u32(superblock + 0x158)) << 32;
     }

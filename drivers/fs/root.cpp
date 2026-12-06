@@ -513,6 +513,12 @@ const char *mount_table() {
   text[cursor] = '\0';
   return text;
 }
+Result<ext4::Geometry> geometry(const Node &node) {
+  const auto *volume = filesystem.owner(node);
+  if (volume == nullptr)
+    return std::unexpected(Error::invalid_argument);
+  return volume->geometry();
+}
 bool read_only(const Node &node) { return filesystem.readonly(node); }
 Error retain(const Node &node) {
   if (filesystem.owner(node) == nullptr)

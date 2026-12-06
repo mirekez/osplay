@@ -1581,13 +1581,7 @@ void discard_parked_session() {
          path::canonicalize(base, user_path, output, capacity);
 }
 
-[[nodiscard]] Node path_node_from(uword address, const char* base,
-                                  char* canonical = nullptr) {
-  char local[256]{};
-  char* path = canonical == nullptr ? local : canonical;
-  if (!canonicalize_path(address, base, path, 256)) {
-    return Node::none;
-  }
+[[nodiscard]] Node lookup_node(const char* path) {
   if (text_is(path, "/dev/loop-control")) return Node{Node::loop_control};
   if (text_is(path, "/dev/zero")) return Node{Node::zero_device};
   const u32 loop_number = path::numbered_suffix(path, "/dev/loop", drivers::fs::root::loop_capacity);
@@ -1608,6 +1602,15 @@ void discard_parked_session() {
   }
   const auto result = drivers::fs::root::lookup(path);
   return result ? Node{(*result)} : Node{Node::none};
+}
+
+[[nodiscard]] Node path_node_from(uword address, const char* base,
+                                  char* canonical = nullptr) {
+  char local[path::capacity]{};
+  char* normalized = canonical == nullptr ? local : canonical;
+  return canonicalize_path(address, base, normalized, sizeof(local))
+             ? lookup_node(normalized)
+             : Node{Node::none};
 }
 
 [[nodiscard]] Node path_node(uword address, char* canonical = nullptr) {
@@ -2877,6 +2880,84 @@ struct Ext4DirectoryState {
     ++slot.offset;
   }
   return static_cast<i32>(total);
+}
+
+// RISC-V uses the same syscall number for RV32 statfs64 and RV64 statfs.
+struct Statfs {
+  uword type;
+  uword block_size;
+  u64 blocks;
+  u64 free_blocks;
+  u64 available_blocks;
+  u64 inodes;
+  u64 free_inodes;
+  u32 fsid[2];
+  uword name_length;
+  uword fragment_size;
+  uword flags;
+  uword spare[sizeof(uword) == 8 ? 4 : 5];  // Includes RV32 tail padding.
+};
+
+static_assert(sizeof(Statfs) == (sizeof(uword) == 8 ? 120 : 88));
+
+[[maybe_unused, nodiscard]] i32 write_statfs(uword path_address, uword address) {
+  if (!user_memory.contains(address, sizeof(Statfs))) {
+    return error(Errno::bad_address);
+  }
+  char raw[path::capacity]{};
+  if (!copy_user_string(path_address, raw, sizeof(raw))) {
+    return error(Errno::bad_address);
+  }
+  char canonical[path::capacity]{};
+  if (raw[0] == '\0' ||
+      !path::canonicalize(process.current_directory, raw, canonical,
+                          sizeof(canonical))) {
+    return error(Errno::no_entry);
+  }
+  const Node node = lookup_node(canonical);
+  if (node == Node::none) {
+    return error(Errno::no_entry);
+  }
+
+  constexpr uword read_only = 0x01;
+  Statfs value{};
+  value.flags = 0x20;  // Linux ST_VALID
+  value.name_length = 255;
+  if (node == Node::pseudo && PseudoFilesystem::mounted(canonical)) {
+    value.type =
+        std::strncmp(canonical, "/proc", 5) == 0 ? 0x9fa0 : 0x62656572;
+    value.block_size = 4096;
+    value.flags |= read_only;
+  } else {
+    namespace root = drivers::fs::root;
+    // Synthetic devices outside procfs and sysfs live on their parent volume.
+    const auto file = node == Node::filesystem
+                          ? drivers::fs::Result<root::Node>{node.file}
+                          : root::lookup("/dev");
+    if (!file) {
+      return error(Errno::no_entry);
+    }
+    const auto geometry = root::geometry(*file);
+    if (!geometry) {
+      return error(Errno::no_entry);
+    }
+    value.type = 0xef53;
+    value.block_size = geometry->block_size;
+    value.blocks = geometry->block_count;
+    value.free_blocks = geometry->free_blocks;
+    value.available_blocks = geometry->free_blocks -
+                             std::min(geometry->free_blocks,
+                                      geometry->reserved_blocks);
+    value.inodes = geometry->inode_count;
+    value.free_inodes = geometry->free_inodes;
+    value.fsid[0] = file->filesystem + 1;
+    if (root::read_only(*file)) {
+      value.flags |= read_only;
+    }
+  }
+  value.fragment_size = value.block_size;
+  memcpy(reinterpret_cast<void*>(address), &value, sizeof(value));
+  return 0;
 }
 
 struct [[gnu::packed]] Stat64 {
@@ -5266,7 +5347,12 @@ iword dispatch_syscall(TrapFrame& frame) {
     case Syscall::setsid:
       return setsid();
     case Syscall::statfs64:
-      return unknown(number);
+#ifdef OSPLAY_RV64
+      return write_statfs(a0, a1);
+#else
+      return a1 == sizeof(Statfs) ? write_statfs(a0, a2)
+                                  : error(Errno::invalid_argument);
+#endif
     case Syscall::readlinkat:
       return readlinkat(a0, a1, a2, a3);
     case Syscall::fstatat64: {
