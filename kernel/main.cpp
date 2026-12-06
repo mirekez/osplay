@@ -2,6 +2,9 @@
 #include <drivers/fs/root.hpp>
 #include <drivers/uart/uart.hpp>
 #include <osplay/kernel.hpp>
+#ifdef OSPLAY_VENUS
+#include <osplay/abi/venus.hpp>
+#endif
 #ifdef OSPLAY_RV64
 #include <drivers/storage/rocket_ramdisk.hpp>
 #endif
@@ -725,7 +728,16 @@ extern "C" void kernel_main() {
 extern "C" void trap_handler(osplay::TrapFrame* frame) {
   using namespace osplay;
   constexpr u32 user_ecall = 8;
-#ifdef OSPLAY_INTERACTIVE
+#if defined(OSPLAY_INTERACTIVE) && defined(OSPLAY_VENUS)
+  // Venus can issue thousands of cache-maintenance calls for a single replay.
+  // The network remains serviced by the scheduler timer and other traps.
+  const bool cache_maintenance = frame->mcause == user_ecall &&
+      (frame->x[17] == abi::venus::cache_range ||
+       frame->x[17] == abi::venus::cache_rows);
+  if (!cache_maintenance) {
+    network::poll();
+  }
+#elif defined(OSPLAY_INTERACTIVE)
   network::poll();
 #endif
 #ifdef OSPLAY_TRIBE

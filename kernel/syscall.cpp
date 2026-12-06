@@ -18,6 +18,9 @@
 
 extern "C" void* memset(void*, int, osplay::usize);
 extern "C" void* memcpy(void*, const void*, osplay::usize);
+#ifdef OSPLAY_VENUS
+extern "C" unsigned char __rocket_disk_end[];
+#endif
 #ifdef OSPLAY_EXTREME_USERSPACE
 extern "C" unsigned char* extreme_snapshot_begin();
 extern "C" unsigned char* extreme_snapshot_end();
@@ -77,6 +80,18 @@ struct ActiveSignalFrame {
   TrapFrame frame{};
   u64 blocked{};
   bool active{};
+  uword stack_address{};
+
+  [[nodiscard]] bool handler_running(const TrapFrame& current) const {
+#ifdef OSPLAY_EXTREME_USERSPACE
+    static_cast<void>(current);
+    return active;
+#else
+    // A handler can leave via siglongjmp without calling rt_sigreturn.
+    // On the downward-growing user stack, that puts SP above its signal frame.
+    return active && current.x[2] <= stack_address;
+#endif
+  }
 };
 
 struct SuspendedParent {
@@ -92,7 +107,7 @@ struct SuspendedParent {
   uword mutable_size{};
   uword mmap_size{};
   uword stack_size{};
-  u32 child_status{};
+  u32 child_wait_status{};
   u32 child_pid{};
   u32 child_process_group{};
   process_model::ProcessLineage lineage{};
@@ -123,7 +138,7 @@ struct WaitableChild {
   u32 pid{};
   u32 parent_pid{};
   u32 process_group{};
-  u32 status{};
+  u32 wait_status{};
   bool used{};
 };
 
@@ -172,7 +187,7 @@ struct ParkedBackground {
 
 ParkedBackground background{};
 
-enum class InteractiveWaitKind : u8 { pty_read, pty_write, pipe_write };
+enum class InteractiveWaitKind : u8 { pty_read, pty_write, pipe_write, pty_drain };
 
 struct InteractiveWait {
   InteractiveWaitKind kind{InteractiveWaitKind::pty_read};
@@ -248,10 +263,10 @@ void reinstate_suspended_ancestor(TrapFrame& frame);
 }
 
 void publish_child_exit(u32 pid, u32 parent_pid, u32 process_group,
-                        u32 status) {
+                        u32 wait_status) {
   for (auto& child : waitable_children) {
     if (!child.used) {
-      child = {pid, parent_pid, process_group, status, true};
+      child = {pid, parent_pid, process_group, wait_status, true};
       parent.child_waitable = true;
       return;
     }
@@ -269,10 +284,21 @@ void refresh_child_waitable() {
   if (snapshot_arena_initialized) {
     return true;
   }
+#ifdef OSPLAY_VENUS
+  // Keep large suspended process images in the protected DRAM gap
+  // between the Rocket ramdisk and the user weight/heap arena.
+  constexpr u32 begin = 0x50000000;
+  constexpr u32 end = 0x70000000;
+  static_assert(begin > user_end && end <= abi::venus::user_arena_begin);
+  if (reinterpret_cast<usize>(__rocket_disk_end) > begin) {
+    return false;
+  }
+#else
   const auto begin = static_cast<u32>(
       reinterpret_cast<usize>(__fork_snapshot_arena_begin));
   const auto end = static_cast<u32>(
       reinterpret_cast<usize>(__fork_snapshot_arena_end));
+#endif
   snapshot_arena_initialized =
       snapshot_arena.initialize(begin, end) ==
       process_model::SnapshotArenaStatus::success;
@@ -364,7 +390,7 @@ void release_snapshot(process_model::SnapshotAllocation& allocation) {
   return true;
 }
 
-void resume_parent(TrapFrame& frame, u32 status, bool child_completed,
+void resume_parent(TrapFrame& frame, u32 wait_status, bool child_completed,
                    bool return_from_clone) {
   const u32 child_process_group = process.process_group;
   // Flat-address-space payloads overlap. Reload the suspended executable's
@@ -418,10 +444,10 @@ void resume_parent(TrapFrame& frame, u32 status, bool child_completed,
          sizeof(process.executable_path));
   process.image_replaced = true;
   if (child_completed) {
-    parent.child_status = status;
+    parent.child_wait_status = wait_status;
     parent.child_process_group = child_process_group;
     publish_child_exit(parent.child_pid, parent.lineage.pid,
-                       child_process_group, status);
+                       child_process_group, wait_status);
     // Linux publishes the zombie before making SIGCHLD observable.  Queue the
     // signal in the just-restored immediate parent; nested flat-address-space
     // suspension may subsequently put an older ancestor underneath it.
@@ -432,12 +458,12 @@ void resume_parent(TrapFrame& frame, u32 status, bool child_completed,
   restore_parent_descriptors();
 }
 
-void restore_parent(TrapFrame& frame, u32 status) {
+void restore_parent(TrapFrame& frame, u32 wait_status) {
   // A PTY child can finish after its parent has already returned from fork.
   // Replay that parent's blocked read/poll instead of inventing a clone return.
   const bool return_from_clone =
       parent.frame.x[17] == static_cast<u32>(Syscall::clone);
-  resume_parent(frame, status, true, return_from_clone);
+  resume_parent(frame, wait_status, true, return_from_clone);
 }
 
 [[nodiscard]] i32 clone(TrapFrame& frame, u32 flags, uword stack,
@@ -989,6 +1015,9 @@ void capture_interactive_child(TrapFrame& frame, const InteractiveWait& wait) {
     case InteractiveWaitKind::pty_write:
       return ptys.writable(wait.pty, wait.pty_end, wait.pty_first_byte) ||
              ptys.hung_up(wait.pty, wait.pty_end);
+    case InteractiveWaitKind::pty_drain:
+      return !ptys.readable(wait.pty, process_model::PtyEnd::master) ||
+             ptys.hung_up(wait.pty, process_model::PtyEnd::slave);
     case InteractiveWaitKind::pipe_write:
       return pipes.writable(wait.pipe, wait.pipe_write_size) ||
              pipes.hung_up(wait.pipe, process_model::PipeEnd::write);
@@ -1001,6 +1030,7 @@ void capture_interactive_child(TrapFrame& frame, const InteractiveWait& wait) {
       interactive_child.used && interactive_wait_ready(interactive_child.wait);
   const bool wait_interrupted =
       interactive_child.used &&
+      !interactive_child.signal_frame.handler_running(interactive_child.frame) &&
       interactive_child.signals.has_deliverable();
   const bool wait_expired =
       interactive_child.used && interactive_child.wait_deadline != ~u64{0} &&
@@ -1301,7 +1331,7 @@ void discard_parked_session() {
   }
 }
 
-[[nodiscard]] bool resume_after_child_exit(TrapFrame& frame, u32 status) {
+[[nodiscard]] bool resume_after_child_exit(TrapFrame& frame, u32 wait_status) {
   // park_interactive_child() resumes the server and leaves its older
   // listener/UART ancestry stacked. Restore that fork frame before deciding
   // whether this exit belongs to the top-level workload.
@@ -1319,6 +1349,8 @@ void discard_parked_session() {
     }
   }
 #if defined(OSPLAY_INTERACTIVE) || defined(OSPLAY_EXTREME_USERSPACE)
+  const u32 signal = wait_status & 0x7f;
+  const u32 status = signal ? 128 + signal : wait_status >> 8;
   write_text("OSPLAY:CHILD_EXIT pid=");
   write_u32(process.pid);
   write_text(" status=");
@@ -1339,7 +1371,7 @@ void discard_parked_session() {
     background.used = false;
     background.wait = BackgroundWait::none;
   }
-  restore_parent(frame, status);
+  restore_parent(frame, wait_status);
   reinstate_suspended_ancestor(frame);
   return true;
 }
@@ -3031,18 +3063,8 @@ static_assert(sizeof(Statx) == 256);
   auto* poll_descriptors = reinterpret_cast<Pollfd32*>(address);
   for (;;) {
     network::poll();
-    if (resume_interactive_child_if_ready(frame)) {
-      return static_cast<i32>(frame.x[10]);
-    }
-    // The foreground interactive shell normally blocks in ppoll() before it
-    // reads UART input.  A parked listener can become ready while the shell is
-    // here, so give it the same restoration point as the blocking read path.
-    // Without this check the TCP handshake completes, but the listener never
-    // returns from accept() and the SSH peer eventually times out.
-    if (resume_background_if_ready(frame)) {
-      return static_cast<i32>(frame.x[10]);
-    }
     i32 ready_count = 0;
+    bool network_ready = false;
     for (u32 i = 0; i < count; ++i) {
       poll_descriptors[i].returned_events = 0;
       constexpr u16 poll_input = 1;
@@ -3073,7 +3095,18 @@ static_assert(sizeof(Statx) == 256);
       }
       if (poll_descriptors[i].returned_events != 0) {
         ++ready_count;
+        const auto* slot = descriptor_slot(static_cast<u32>(descriptor));
+        network_ready |= slot != nullptr && slot->node == Node::network_socket;
       }
+    }
+    // Give the PTY master a chance to process pending SSH traffic before
+    // returning to a foreground program that may compute for a long time.
+    if (!network_ready && resume_interactive_child_if_ready(frame)) {
+      return static_cast<i32>(frame.x[10]);
+    }
+    // A parked listener can become ready while the shell waits for UART input.
+    if (resume_background_if_ready(frame)) {
+      return static_cast<i32>(frame.x[10]);
     }
     if (ready_count != 0 || arch::time_ticks() >= deadline) {
       return ready_count;
@@ -3158,19 +3191,11 @@ static_assert(sizeof(Statx) == 256);
   }
   for (;;) {
     network::poll();
-    if (resume_interactive_child_if_ready(frame)) {
-      return static_cast<i32>(frame.x[10]);
-    }
-    // BusyBox and other foreground programs may use pselect() rather than a
-    // direct UART read while a background service is parked.  Network
-    // readiness must preempt that wait just as it preempts read() and ppoll().
-    if (resume_background_if_ready(frame)) {
-      return static_cast<i32>(frame.x[10]);
-    }
     u32 ready_read = 0;
     u32 ready_write = 0;
     u32 ready_error = 0;
     i32 ready_count = 0;
+    bool network_ready = false;
     for (u32 descriptor = 0; descriptor < count; ++descriptor) {
       const u32 bit = 1u << descriptor;
       bool ready = false;
@@ -3192,7 +3217,15 @@ static_assert(sizeof(Statx) == 256);
       }
       if (ready) {
         ++ready_count;
+        const auto* slot = descriptor_slot(descriptor);
+        network_ready |= slot != nullptr && slot->node == Node::network_socket;
       }
+    }
+    if (!network_ready && resume_interactive_child_if_ready(frame)) {
+      return static_cast<i32>(frame.x[10]);
+    }
+    if (resume_background_if_ready(frame)) {
+      return static_cast<i32>(frame.x[10]);
     }
     if (ready_count != 0 || arch::time_ticks() >= deadline) {
       if (read_address != 0) {
@@ -3417,7 +3450,7 @@ static_assert(sizeof(Statx) == 256);
     if (!user_memory.contains(status, sizeof(u32))) {
       return error(Errno::bad_address);
     }
-    *reinterpret_cast<u32*>(status) = child->status << 8;
+    *reinterpret_cast<u32*>(status) = child->wait_status;
   }
   const u32 result = child->pid;
   *child = {};
@@ -3474,12 +3507,14 @@ static_assert(sizeof(ChildSiginfo) == 128);
   }
   constexpr i32 sigchld = 17;
   constexpr i32 child_exited = 1;
+  constexpr i32 child_killed = 2;
+  const u32 signal = selected->wait_status & 0x7f;
   const ChildSiginfo information{sigchld,
                                  0,
-                                 child_exited,
+                                 signal ? child_killed : child_exited,
                                  static_cast<i32>(selected->pid),
                                  0,
-                                 static_cast<i32>(selected->status),
+                                 static_cast<i32>(signal ? signal : selected->wait_status >> 8),
                                  0,
                                  0,
                                  {}};
@@ -3525,9 +3560,10 @@ static_assert(__builtin_offsetof(SignalUcontext32, general_registers) == (sizeof
 static_assert(sizeof(SignalFrame32) == (sizeof(uword) == 8 ? 1104 : 960));
 
 void deliver_pending_signal_impl(TrapFrame& frame) {
-  if (active_signal_frame.active) {
+  if (active_signal_frame.handler_running(frame)) {
     return;
   }
+  active_signal_frame.active = false;
   const u8 signal = signals.next();
   if (signal == 0) {
     return;
@@ -3541,9 +3577,14 @@ void deliver_pending_signal_impl(TrapFrame& frame) {
     return;
   }
   if (action.handler == 0) {
-    // The current interactive profile only resumes caught/ignored signals.
-    // Preserve deterministic fail-closed behavior for an unsupported default
-    // terminate/stop action instead of returning to user code silently.
+    if (process_model::SignalState::default_for(signal) ==
+            process_model::SignalDefault::terminate &&
+        resume_after_child_exit(frame, signal)) {
+      // The interrupted syscall is already complete. The restored frame
+      // belongs to the parent and can return directly to user mode.
+      process.image_replaced = false;
+      return;
+    }
     write_text("OSPLAY:UNHANDLED_SIGNAL ");
     write_u32(signal);
     write_text("\n");
@@ -3578,7 +3619,7 @@ void deliver_pending_signal_impl(TrapFrame& frame) {
     signal_frame->context.general_registers[index] = frame.x[index];
   }
 
-  active_signal_frame = {frame, signals.blocked(), true};
+  active_signal_frame = {frame, signals.blocked(), true, address};
   // RISC-V Linux normally supplies __kernel_rt_sigreturn from the VDSO.
   // OSplay has no VDSO yet, so execute the equivalent two instructions from
   // the signal frame (the flat user mapping is executable in this profile).
@@ -4260,11 +4301,15 @@ static_assert(sizeof(Winsize) == sizeof(process_model::WindowSize));
   constexpr u32 tcsets = 0x5402;
   constexpr u32 tcsetsw = 0x5403;
   constexpr u32 tcsetsf = 0x5404;
+  constexpr u32 tcsbrk = 0x5409;
   constexpr u32 tcgets2 = 0x802c542a;
   constexpr u32 tcsets2 = 0x402c542b;
   constexpr u32 tcsetsw2 = 0x402c542c;
   constexpr u32 tcsetsf2 = 0x402c542d;
   constexpr u32 tiocgwinsz = 0x5413;
+  if (request == tcsbrk && address != 0) {
+    return 0;
+  }
   if (request == tcgets) {
     if (!user_memory.contains(address, sizeof(Termios32))) {
       return error(Errno::bad_address);
@@ -4319,11 +4364,13 @@ static_assert(sizeof(Winsize) == sizeof(process_model::WindowSize));
 }
 #endif
 
-[[nodiscard]] i32 pty_ioctl(Descriptor& slot, u32 request, uword address) {
+[[nodiscard]] i32 pty_ioctl(TrapFrame& frame, Descriptor& slot, u32 request,
+                            uword address) {
   constexpr u32 tcgets = 0x5401;
   constexpr u32 tcsets = 0x5402;
   constexpr u32 tcsetsw = 0x5403;
   constexpr u32 tcsetsf = 0x5404;
+  constexpr u32 tcsbrk = 0x5409;
   constexpr u32 tcgets2 = 0x802c542a;
   constexpr u32 tcsets2 = 0x402c542b;
   constexpr u32 tcsetsw2 = 0x402c542c;
@@ -4336,6 +4383,22 @@ static_assert(sizeof(Winsize) == sizeof(process_model::WindowSize));
   constexpr u32 tiocnotty = 0x5422;
   constexpr u32 tiocgptn = 0x80045430;
   constexpr u32 tiocsptlck = 0x40045431;
+  // Linux tcdrain() uses TCSBRK with a nonzero argument. Yield to the
+  // PTY master even when the slave's output buffer still has room.
+  if (request == tcsbrk && address != 0 &&
+      slot.pty_end == process_model::PtyEnd::slave) {
+    if (ptys.hung_up(slot.pty, slot.pty_end)) {
+      return error(Errno::io);
+    }
+    if (!ptys.readable(slot.pty, process_model::PtyEnd::master)) {
+      return 0;
+    }
+    if (park_interactive_child(frame, {.kind = InteractiveWaitKind::pty_drain,
+                                       .pty = slot.pty})) {
+      return static_cast<i32>(frame.x[10]);
+    }
+    return error(Errno::try_again);
+  }
   if (request == tiocgptn) {
     if (slot.pty_end != process_model::PtyEnd::master ||
         !user_memory.contains(address, sizeof(u32))) {
@@ -4670,7 +4733,8 @@ static_assert(sizeof(Winsize) == sizeof(process_model::WindowSize));
   return filesystem_error(drivers::fs::root::unmount(target));
 }
 
-[[nodiscard]] i32 ioctl(u32 descriptor, u32 request, uword address) {
+[[nodiscard]] i32 ioctl(TrapFrame& frame, u32 descriptor, u32 request,
+                        uword address) {
   if (auto* slot = descriptor_slot(descriptor); slot != nullptr &&
       (slot->node == Node::loop_device || slot->node == Node::loop_control))
     return loop_ioctl(*slot, request, address);
@@ -4681,7 +4745,7 @@ static_assert(sizeof(Winsize) == sizeof(process_model::WindowSize));
 #endif
   if (auto* slot = descriptor_slot(descriptor);
       slot != nullptr && slot->node == Node::pty) {
-    return pty_ioctl(*slot, request, address);
+    return pty_ioctl(frame, *slot, request, address);
   }
   return network_ioctl(descriptor, request, address);
 }
@@ -5011,7 +5075,7 @@ iword dispatch_syscall(TrapFrame& frame) {
 #endif
     case Syscall::exit:
     case Syscall::exit_group:
-      if (resume_after_child_exit(frame, a0)) {
+      if (resume_after_child_exit(frame, (a0 & 0xff) << 8)) {
         return static_cast<i32>(frame.x[10]);
       }
       if (process.image == 0) {
@@ -5163,7 +5227,7 @@ iword dispatch_syscall(TrapFrame& frame) {
     case Syscall::prlimit64:
       return prlimit(a3);
     case Syscall::ioctl:
-      return ioctl(a0, a1, a2);
+      return ioctl(frame, a0, a1, a2);
     case Syscall::rt_sigaction:
       return rt_sigaction(a0, a1, a2, a3);
     case Syscall::rt_sigprocmask:

@@ -20,11 +20,21 @@ bool restore_executable_image(const char*) { return true; }
 namespace arch {
 u64 test_ticks{};
 u64 time_ticks() { return test_ticks; }
+void set_network_timer_waiting(bool) {}
 }  // namespace arch
 namespace network {
+bool test_socket_ready{};
+void poll() {}
+bool socket_readable(SocketHandle) { return test_socket_ready; }
+bool socket_writable(SocketHandle) { return test_socket_ready; }
+const SocketSlot* socket_slot(SocketHandle) { return nullptr; }
 SocketResult socket_retain(SocketHandle) { return SocketResult::success; }
 SocketResult socket_close(SocketHandle) { return SocketResult::success; }
 }  // namespace network
+namespace drivers::uart {
+bool ready() { return false; }
+}  // namespace drivers::uart
+bool pseudo_fs::Filesystem::directory(Node) { return false; }
 namespace drivers::fs::root {
 Error retain(const Node&) { return Error::none; }
 void release(const Node&) {}
@@ -163,7 +173,103 @@ int main() {
   for (u32 attempt = 0; attempt < 6; ++attempt) {
     Session session{suite};
     session.park(suite);
-    OSPLAY_CHECK(suite, resume_after_child_exit(session.frame, 1));
+    OSPLAY_CHECK(suite, resume_after_child_exit(session.frame, 1 << 8));
+    session.finish(suite);
+  }
+
+  // A ready PTY child must leave a pending SSH socket event for Dropbear.
+  for (const bool select : {false, true}) {
+    Session session{suite};
+    session.park(suite);
+    const u8 input[]{'q', '\n'};
+    OSPLAY_CHECK(suite, ptys.write(session.pty, PtyEnd::master, input, 2).size == 2);
+    constexpr i32 fd = 6;
+    descriptors[fd - 3].node = Node::network_socket;
+    auto* pollfd = reinterpret_cast<Pollfd32*>(user_begin);
+    auto* readset = reinterpret_cast<uword*>(user_begin);
+    const auto wait = [&]() {
+      if (select) {
+        *readset = 1u << fd;
+        return pselect6(session.frame, fd + 1, user_begin, 0, 0, 0, false);
+      }
+      *pollfd = {fd, 1, 0};
+      return ppoll(session.frame, user_begin, 1, 0, false);
+    };
+    network::test_socket_ready = true;
+    OSPLAY_CHECK(suite, wait() == 1);
+    OSPLAY_CHECK(suite, process.pid == session.server && interactive_child.used);
+    network::test_socket_ready = false;
+    static_cast<void>(wait());
+    OSPLAY_CHECK(suite, process.pid == session.shell);
+    OSPLAY_CHECK(suite, resume_after_child_exit(session.frame, 0));
+    OSPLAY_CHECK(suite, process.pid == session.server);
+    OSPLAY_CHECK(suite, resume_after_child_exit(session.frame, 0));
+    session.finish(suite);
+  }
+
+  // A foreground writer can hand a partial PTY buffer to Dropbear.
+  {
+    Session session{suite};
+    const u32 program = session.fork(suite);
+    constexpr u32 tcsbrk = 0x5409;
+    const u8 output[]{'O', 'K'};
+    OSPLAY_CHECK(suite, ptys.write(session.pty, PtyEnd::slave, output, 2).size == 2);
+    session.frame.x[17] = static_cast<u32>(Syscall::ioctl);
+    session.frame.x[10] = 0;
+    session.frame.x[11] = tcsbrk;
+    session.frame.x[12] = 1;
+    static_cast<void>(pty_ioctl(session.frame, standard_redirects[0], tcsbrk, 1));
+    OSPLAY_CHECK(suite, process.pid == session.server);
+    OSPLAY_CHECK(suite, !resume_interactive_child_if_ready(session.frame));
+    u8 byte{};
+    OSPLAY_CHECK(suite, ptys.read(session.pty, PtyEnd::master, &byte, 1).size == 1);
+    OSPLAY_CHECK(suite, byte == output[0]);
+    OSPLAY_CHECK(suite, !resume_interactive_child_if_ready(session.frame));
+    OSPLAY_CHECK(suite, ptys.read(session.pty, PtyEnd::master, &byte, 1).size == 1);
+    OSPLAY_CHECK(suite, byte == output[1]);
+    OSPLAY_CHECK(suite, resume_interactive_child_if_ready(session.frame));
+    OSPLAY_CHECK(suite, process.pid == program);
+    OSPLAY_CHECK(suite, session.frame.mepc == 0x81001000);
+    OSPLAY_CHECK(suite, pty_ioctl(session.frame, standard_redirects[0], tcsbrk, 1) == 0);
+    OSPLAY_CHECK(suite, resume_after_child_exit(session.frame, 0));
+    OSPLAY_CHECK(suite, process.pid == session.shell);
+    OSPLAY_CHECK(suite, resume_after_child_exit(session.frame, 0));
+    OSPLAY_CHECK(suite, process.pid == session.server);
+    OSPLAY_CHECK(suite, resume_after_child_exit(session.frame, 0));
+    session.finish(suite);
+  }
+
+  // Ctrl-C on an SSH PTY must terminate only the foreground program.
+  {
+    Session session{suite};
+    OSPLAY_CHECK(suite, ptys.acquire_controlling_terminal(
+                           session.pty, session.shell, session.shell, session.shell) ==
+                           PtyStatus::success);
+    const u32 program = session.fork(suite);
+    process.session = session.shell;
+    process.process_group = program;
+    OSPLAY_CHECK(suite, ptys.set_foreground_group(session.pty, session.shell,
+                                                 program) == PtyStatus::success);
+    session.park(suite);
+
+    const u8 interrupt = 3;
+    const auto input = ptys.write(session.pty, PtyEnd::master, &interrupt, 1);
+    OSPLAY_CHECK(suite, input.generated_signals == SignalState::bit(signal_interrupt));
+    OSPLAY_CHECK(suite, queue_process_group_signal(ptys.foreground_group(session.pty),
+                                                  signal_interrupt) == 1);
+    OSPLAY_CHECK(suite, resume_interactive_child_if_ready(session.frame));
+    OSPLAY_CHECK(suite, process.pid == program);
+    deliver_pending_signal(session.frame);
+    OSPLAY_CHECK(suite, process.pid == session.shell);
+    OSPLAY_CHECK(suite, !process.image_replaced);
+    OSPLAY_CHECK(suite, waitid(1, program, user_begin, 4 | 0x01000000) == 0);
+    const auto* info = reinterpret_cast<const ChildSiginfo*>(user_begin);
+    OSPLAY_CHECK(suite, info->code == 2 && info->status == signal_interrupt);
+    OSPLAY_CHECK(suite, wait4(program, user_begin) == static_cast<i32>(program));
+    OSPLAY_CHECK(suite, *reinterpret_cast<const u32*>(user_begin) == signal_interrupt);
+    OSPLAY_CHECK(suite, resume_after_child_exit(session.frame, 0));
+    OSPLAY_CHECK(suite, process.pid == session.server);
+    OSPLAY_CHECK(suite, resume_after_child_exit(session.frame, 0));
     session.finish(suite);
   }
 
@@ -174,7 +280,54 @@ int main() {
     static_cast<void>(session.fork(suite));
     session.park(suite);
     OSPLAY_CHECK(suite, interactive_parent.active);
-    OSPLAY_CHECK(suite, resume_after_child_exit(session.frame, 1));
+    OSPLAY_CHECK(suite, resume_after_child_exit(session.frame, 1 << 8));
+    session.finish(suite);
+  }
+
+  // Ash can leave its SIGINT handler with siglongjmp. The abandoned frame
+  // must not keep a pending signal waking the shell after it parks again.
+  for (const bool unwound : {false, true}) {
+    Session session{suite};
+    const uword initial_sp = session.frame.x[2];
+    constexpr u32 interrupt_handler = user_begin + 0x1000;
+    constexpr u32 window_handler = user_begin + 0x2000;
+    OSPLAY_CHECK(suite, signals.set_action(signal_interrupt, {interrupt_handler, 0, 0}) ==
+                           SignalStatus::success);
+    OSPLAY_CHECK(suite, signals.set_action(signal_window_change, {window_handler, 0, 0}) ==
+                           SignalStatus::success);
+    OSPLAY_CHECK(suite, signals.queue(signal_interrupt) == SignalStatus::success);
+    deliver_pending_signal(session.frame);
+    OSPLAY_CHECK(suite, session.frame.mepc == interrupt_handler);
+    OSPLAY_CHECK(suite, active_signal_frame.handler_running(session.frame));
+    if (unwound) {
+      session.frame.x[2] = initial_sp;
+      static_cast<void>(signals.change_mask(SignalMaskOperation::set, 0));
+    }
+    session.park(suite);
+    OSPLAY_CHECK(suite, interactive_child.signals.queue(signal_window_change) ==
+                           SignalStatus::success);
+    if (!unwound) {
+      OSPLAY_CHECK(suite, !resume_interactive_child_if_ready(session.frame));
+      const u8 input[]{'x', '\n'};
+      OSPLAY_CHECK(suite, ptys.write(session.pty, PtyEnd::master, input, 2).size == 2);
+    }
+    OSPLAY_CHECK(suite, resume_interactive_child_if_ready(session.frame));
+    OSPLAY_CHECK(suite, process.pid == session.shell);
+    if (!unwound) {
+      deliver_pending_signal(session.frame);
+      OSPLAY_CHECK(suite, session.frame.mepc == interrupt_handler);
+      OSPLAY_CHECK(suite, signals.has_deliverable());
+      static_cast<void>(rt_sigreturn(session.frame));
+      OSPLAY_CHECK(suite, session.frame.x[2] == initial_sp);
+    }
+    deliver_pending_signal(session.frame);
+    OSPLAY_CHECK(suite, session.frame.mepc == window_handler);
+    OSPLAY_CHECK(suite, !signals.has_deliverable());
+    static_cast<void>(rt_sigreturn(session.frame));
+    OSPLAY_CHECK(suite, session.frame.x[2] == initial_sp);
+    OSPLAY_CHECK(suite, resume_after_child_exit(session.frame, 0));
+    OSPLAY_CHECK(suite, process.pid == session.server);
+    OSPLAY_CHECK(suite, resume_after_child_exit(session.frame, 0));
     session.finish(suite);
   }
   // A timed PTY wait below ash must wake through Dropbear without input.
