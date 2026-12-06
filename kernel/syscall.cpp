@@ -21,6 +21,9 @@ extern "C" void* memcpy(void*, const void*, osplay::usize);
 #ifdef OSPLAY_VENUS
 extern "C" unsigned char __rocket_disk_end[];
 #endif
+#ifdef OSPLAY_VEXRISCV
+#include <osplay/arch/vexriscv.hpp>
+#endif
 #ifdef OSPLAY_EXTREME_USERSPACE
 extern "C" unsigned char* extreme_snapshot_begin();
 extern "C" unsigned char* extreme_snapshot_end();
@@ -99,7 +102,7 @@ struct SuspendedParent {
   uword brk{};
   uword mmap_begin{};
   uword mmap_cursor{};
-#ifdef OSPLAY_RV64
+#if defined(OSPLAY_RV64) || defined(OSPLAY_VEXRISCV)
   memory::FlatMappings<> mappings{};
 #endif
   uword mutable_begin{};
@@ -160,7 +163,7 @@ struct ParkedBackground {
   uword brk{};
   uword mmap_begin{};
   uword mmap_cursor{};
-#ifdef OSPLAY_RV64
+#if defined(OSPLAY_RV64) || defined(OSPLAY_VEXRISCV)
   memory::FlatMappings<> mappings{};
 #endif
   uword mutable_begin{};
@@ -206,7 +209,7 @@ struct ParkedInteractiveChild {
   uword brk{};
   uword mmap_begin{};
   uword mmap_cursor{};
-#ifdef OSPLAY_RV64
+#if defined(OSPLAY_RV64) || defined(OSPLAY_VEXRISCV)
   memory::FlatMappings<> mappings{};
 #endif
   uword mutable_begin{};
@@ -287,9 +290,15 @@ void refresh_child_waitable() {
 #ifdef OSPLAY_VENUS
   // Keep large suspended process images in the protected DRAM gap
   // between the Rocket ramdisk and the user weight/heap arena.
+#ifdef OSPLAY_VEXRISCV
+  constexpr u32 begin = 0x48000000;
+  constexpr u32 end = 0x58000000;
+  static_assert(begin > user_end && end <= abi::venus::heap_begin);
+#else
   constexpr u32 begin = 0x50000000;
   constexpr u32 end = 0x70000000;
   static_assert(begin > user_end && end <= abi::venus::user_arena_begin);
+#endif
   if (reinterpret_cast<usize>(__rocket_disk_end) > begin) {
     return false;
   }
@@ -425,7 +434,7 @@ void resume_parent(TrapFrame& frame, u32 wait_status, bool child_completed,
   process.brk = parent.brk;
   process.mmap_begin = parent.mmap_begin;
   process.mmap_cursor = parent.mmap_cursor;
-#ifdef OSPLAY_RV64
+#if defined(OSPLAY_RV64) || defined(OSPLAY_VEXRISCV)
   process.mappings = parent.mappings;
 #endif
   process.mutable_begin = parent.mutable_begin;
@@ -511,7 +520,7 @@ void restore_parent(TrapFrame& frame, u32 wait_status) {
   parent.brk = process.brk;
   parent.mmap_begin = process.mmap_begin;
   parent.mmap_cursor = process.mmap_cursor;
-#ifdef OSPLAY_RV64
+#if defined(OSPLAY_RV64) || defined(OSPLAY_VEXRISCV)
   parent.mappings = process.mappings;
 #endif
   parent.mutable_begin = process.mutable_begin;
@@ -888,7 +897,7 @@ void capture_interactive_child(TrapFrame& frame, const InteractiveWait& wait) {
   interactive_child.brk = process.brk;
   interactive_child.mmap_begin = process.mmap_begin;
   interactive_child.mmap_cursor = process.mmap_cursor;
-#ifdef OSPLAY_RV64
+#if defined(OSPLAY_RV64) || defined(OSPLAY_VEXRISCV)
   interactive_child.mappings = process.mappings;
 #endif
   interactive_child.mutable_begin = process.mutable_begin;
@@ -1050,7 +1059,7 @@ void capture_interactive_child(TrapFrame& frame, const InteractiveWait& wait) {
   parent.brk = process.brk;
   parent.mmap_begin = process.mmap_begin;
   parent.mmap_cursor = process.mmap_cursor;
-#ifdef OSPLAY_RV64
+#if defined(OSPLAY_RV64) || defined(OSPLAY_VEXRISCV)
   parent.mappings = process.mappings;
 #endif
   parent.mutable_begin = process.mutable_begin;
@@ -1145,7 +1154,7 @@ void capture_interactive_child(TrapFrame& frame, const InteractiveWait& wait) {
   process.brk = interactive_child.brk;
   process.mmap_begin = interactive_child.mmap_begin;
   process.mmap_cursor = interactive_child.mmap_cursor;
-#ifdef OSPLAY_RV64
+#if defined(OSPLAY_RV64) || defined(OSPLAY_VEXRISCV)
   process.mappings = interactive_child.mappings;
 #endif
   process.mutable_begin = interactive_child.mutable_begin;
@@ -1208,7 +1217,7 @@ void capture_background(TrapFrame& frame, network::SocketHandle wait_socket) {
   background.brk = process.brk;
   background.mmap_begin = process.mmap_begin;
   background.mmap_cursor = process.mmap_cursor;
-#ifdef OSPLAY_RV64
+#if defined(OSPLAY_RV64) || defined(OSPLAY_VEXRISCV)
   background.mappings = process.mappings;
 #endif
   background.mutable_begin = process.mutable_begin;
@@ -1469,7 +1478,7 @@ void discard_parked_session() {
   parent.brk = process.brk;
   parent.mmap_begin = process.mmap_begin;
   parent.mmap_cursor = process.mmap_cursor;
-#ifdef OSPLAY_RV64
+#if defined(OSPLAY_RV64) || defined(OSPLAY_VEXRISCV)
   parent.mappings = process.mappings;
 #endif
   parent.mutable_begin = process.mutable_begin;
@@ -1518,7 +1527,7 @@ void discard_parked_session() {
   process.brk = background.brk;
   process.mmap_begin = background.mmap_begin;
   process.mmap_cursor = background.mmap_cursor;
-#ifdef OSPLAY_RV64
+#if defined(OSPLAY_RV64) || defined(OSPLAY_VEXRISCV)
   process.mappings = background.mappings;
 #endif
   process.mutable_begin = background.mutable_begin;
@@ -4775,7 +4784,7 @@ static_assert(sizeof(Winsize) == sizeof(process_model::WindowSize));
     return error(Errno::no_memory);
   }
   if ((flags & map_fixed) != 0) {
-#ifdef OSPLAY_RV64
+#if defined(OSPLAY_RV64) || defined(OSPLAY_VEXRISCV)
     if (!user_memory.aligned(address, 4096)) return error(Errno::invalid_argument);
 #endif
     if (!user_memory.contains(address, rounded)) {
@@ -4786,7 +4795,7 @@ static_assert(sizeof(Winsize) == sizeof(process_model::WindowSize));
       return error(Errno::no_memory);
     }
 #endif
-#ifndef OSPLAY_RV64
+#if !defined(OSPLAY_RV64) && !defined(OSPLAY_VEXRISCV)
     return static_cast<iword>(address);
 #endif
   }
@@ -4804,7 +4813,7 @@ static_assert(sizeof(Winsize) == sizeof(process_model::WindowSize));
   const uword allocation_end = user_stack_top;
 #endif
 #endif
-#ifdef OSPLAY_RV64
+#if defined(OSPLAY_RV64) || defined(OSPLAY_VEXRISCV)
   if ((flags & map_fixed) && address < process.mmap_begin) {
     memset(reinterpret_cast<void*>(address), 0, rounded);
     return static_cast<iword>(address);
@@ -4842,8 +4851,8 @@ static_assert(sizeof(Winsize) == sizeof(process_model::WindowSize));
   return user_memory.contains(address, size) ? 0 : error(Errno::no_memory);
 }
 
-#ifdef OSPLAY_RV64
-[[nodiscard]] i32 unmap64(uword address, uword size) {
+#if defined(OSPLAY_RV64) || defined(OSPLAY_VEXRISCV)
+[[nodiscard]] i32 unmap_flat(uword address, uword size) {
   const uword rounded = align_up(size, uword{4096});
   if (size == 0 || rounded < size || !user_memory.aligned(address, 4096))
     return error(Errno::invalid_argument);
@@ -4933,18 +4942,24 @@ iword dispatch_syscall(TrapFrame& frame) {
     if (!user_memory.cache_access(address,(rows-1)*stride+64,false))
       return error(Errno::bad_address);
     asm volatile("fence rw, rw" : : : "memory");
+#ifndef OSPLAY_VEXRISCV
     const u64 lines = stride == 0 ? 1 : rows;
     for (u64 row=0; row<lines; ++row) {
       const u64 line = address+row*stride;
       asm volatile(".insn i 0x73, 0, zero, %0, -64" : : "r"(line) : "memory");
     }
     asm volatile("fence rw, rw" : : : "memory");
+#endif
     return 0;
   }
   if (frame.x[17] == abi::venus::cache_range) {
     const u64 address = frame.x[10], bytes = frame.x[11], discard = frame.x[12];
     if (!user_memory.cache_access(address, bytes, discard))
       return error(Errno::bad_address);
+#ifdef OSPLAY_VEXRISCV
+    if (discard && bytes) arch::vexriscv::invalidate_data(address, bytes);
+    else asm volatile("fence rw, rw" : : : "memory");
+#else
     // The permitted arenas have cache-line-aligned boundaries; rounding
     // cannot grant access to kernel, HTIF, rootfs or the weights disk.
     const u64 end = align_up(address + bytes, u64{64});
@@ -4956,6 +4971,7 @@ iword dispatch_syscall(TrapFrame& frame) {
         asm volatile(".insn i 0x73, 0, zero, %0, -64" : : "r"(line) : "memory");
     }
     asm volatile("fence rw, rw" : : : "memory");
+#endif
     return 0;
   }
 #endif
@@ -5139,8 +5155,8 @@ iword dispatch_syscall(TrapFrame& frame) {
     case Syscall::mmap2:
       return mmap(a0, a1, a3);
     case Syscall::munmap:
-#ifdef OSPLAY_RV64
-      return unmap64(a0, a1);
+#if defined(OSPLAY_RV64) || defined(OSPLAY_VEXRISCV)
+      return unmap_flat(a0, a1);
 #endif
     case Syscall::mprotect:
       return protect_or_unmap(a0, a1);

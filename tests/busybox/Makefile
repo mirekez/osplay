@@ -11,6 +11,7 @@ CONDA ?= $(if $(strip $(CONDA_PREFIX)),$(CONDA_PREFIX),$(ROOT)/.conda)/bin
 LLVM_READELF := $(CONDA)/llvm-readelf
 JOBS ?= 4
 OSPLAY_USER_XLEN ?= 32
+OSPLAY_VEXRISCV ?= 0
 MKE2FS ?= /usr/sbin/mke2fs
 E2FSCK ?= /usr/sbin/e2fsck
 DEBUGFS ?= /usr/sbin/debugfs
@@ -22,7 +23,7 @@ BUSYBOX_SOURCE := $(BUILD)/busybox-source
 BUSYBOX_OUT := $(BUILD)/busybox
 BUSYBOX := $(BUSYBOX_OUT)/busybox
 BUSYBOX_CONFIG := config/busybox.config
-BUSYBOX_ADDRESS := $(if $(filter 64,$(OSPLAY_USER_XLEN)),0x41000000,0x81000000)
+BUSYBOX_ADDRESS := $(if $(filter 64-0 32-1,$(OSPLAY_USER_XLEN)-$(OSPLAY_VEXRISCV)),0x41000000,0x81000000)
 
 STRESS_NG_REFERENCE := third_party/stress-ng
 # Vendored snapshot of f73c6bd5f34df31dbaea8215e1e9c3f5cbc8d060.
@@ -41,7 +42,7 @@ DROPBEAR_CONFIG := config/dropbear_localoptions.h
 DROPBEAR_PATCH := patches/dropbear-osplay.patch
 DROPBEAR_SFTP := patches/dropbear-sftp.patch patches/dropbear-cryptless.patch \
 	sftp/osplay-sftp.c sftp/osplay-sftp.h
-DROPBEAR_ADDRESS := $(if $(filter 64,$(OSPLAY_USER_XLEN)),0x41400000,0x81400000)
+DROPBEAR_ADDRESS := $(if $(filter 64-0 32-1,$(OSPLAY_USER_XLEN)-$(OSPLAY_VEXRISCV)),0x41400000,0x81400000)
 DROPBEAR_HOST_OUT := $(BUILD)/dropbear-host
 DROPBEAR_HOST_STAMP := $(DROPBEAR_HOST_OUT)/.built
 DROPBEAR_HOST_KEY := $(ROOT)/build/osplay_ssh_key
@@ -64,7 +65,7 @@ ROOTFS_CONFIG := rootfs/etc/group rootfs/etc/inittab rootfs/etc/passwd \
 .PHONY: check-linux-toolchain
 
 check-linux-toolchain:
-	@OSPLAY_USER_XLEN=$(OSPLAY_USER_XLEN) bash check_linux_toolchain.sh '$(RISCV_LINUX_PREFIX)'
+	@OSPLAY_USER_XLEN=$(OSPLAY_USER_XLEN) OSPLAY_VEXRISCV=$(OSPLAY_VEXRISCV) bash check_linux_toolchain.sh '$(RISCV_LINUX_PREFIX)'
 
 $(BUSYBOX_SOURCE)/.source-ready $(STRESS_NG_SOURCE)/.source-ready \
   $(DROPBEAR_SOURCE)/.source-ready: | check-linux-toolchain

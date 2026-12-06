@@ -417,6 +417,7 @@ clean:
 # Extreme uses its own instruction set and compiler; no RV32 ELF is loaded.
 include support/rocket/targets.mk
 include support/rocket/rv64.mk
+include support/rocket/vexriscv.mk
 
 .PHONY: extreme-prepare extreme-boot-test extreme-kernel-test extreme-all-tests extreme-peer-test
 extreme-prepare:

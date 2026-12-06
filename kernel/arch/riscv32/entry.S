@@ -2,6 +2,10 @@
 .global _start
 .type _start, @function
 _start:
+#ifdef OSPLAY_VEXRISCV
+  li t0, (3 << 13)
+  csrs mstatus, t0
+#endif
   csrw mie, zero
   li t0, 8
   csrc mstatus, t0

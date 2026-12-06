@@ -385,7 +385,26 @@ void disable_interrupt_controllers() {
 
 #ifndef OSPLAY_TRIBE
 [[nodiscard]] bool protect_kernel() {
-#ifdef OSPLAY_VENUS
+#ifdef OSPLAY_VEXRISCV
+  using namespace abi::venus;
+  constexpr u32 mailbox = (mailbox_begin >> 2) | (mailbox_size/8 - 1);
+  constexpr u32 mmio = (mmio_begin >> 2) | (mmio_size/8 - 1);
+  constexpr u32 dma = (dma_begin >> 2) | ((dma_end - dma_begin)/8 - 1);
+  asm volatile("csrw pmpaddr0, %0" : : "r"(mailbox));
+  asm volatile("csrw pmpaddr1, %0" : : "r"(mmio));
+  asm volatile("csrw pmpaddr2, %0" : : "r"(dma));
+  asm volatile("csrw pmpaddr3, %0" : : "r"(user_begin >> 2));
+  asm volatile("csrw pmpaddr4, %0" : : "r"(user_end >> 2));
+  asm volatile("csrw pmpaddr5, %0" : : "r"(heap_begin >> 2));
+  asm volatile("csrw pmpaddr6, %0" : : "r"(heap_end >> 2));
+  asm volatile("csrw pmpaddr7, %0" : : "r"(archive_end >> 2));
+  constexpr u32 config0 = 0x001b1b1b;
+  constexpr u32 config1 = 0x0b0b000f;
+  u32 actual0, actual1;
+  asm volatile("csrw pmpcfg0, %2; csrw pmpcfg1, %3; csrr %0, pmpcfg0; csrr %1, pmpcfg1"
+               : "=&r"(actual0), "=r"(actual1) : "r"(config0), "r"(config1));
+  return actual0 == config0 && actual1 == config1;
+#elif defined(OSPLAY_VENUS)
   // Explicit device/DMA apertures precede the user TOR regions. A denying TOR
   // entry at index zero would shadow every later MMIO permission.
   constexpr u64 mmio = (abi::venus::mmio_begin >> 2) | (abi::venus::mmio_size/8 - 1);
@@ -482,7 +501,7 @@ bool replace_with_executable(TrapFrame& frame, const char* path,
   }
 #endif
   process.mmap_cursor = process.mmap_begin;
-#ifdef OSPLAY_RV64
+#if defined(OSPLAY_RV64) || defined(OSPLAY_VEXRISCV)
   process.mappings = {};
 #endif
   const u32 stack = make_initial_stack(image, arguments, argument_count,
@@ -623,7 +642,9 @@ extern "C" void kernel_main() {
     static_cast<void>(
         network::interface_ioctl(network::siocsifnetmask, request));
   }
-#ifdef OSPLAY_ROCKET
+#if defined(OSPLAY_VEXRISCV)
+  write_text("OSPLAY:VEXRISCV_INTERACTIVE\n");
+#elif defined(OSPLAY_ROCKET)
   write_text("OSPLAY:ROCKET_INTERACTIVE\n");
 #else
   write_text("OSPLAY:TRIBE_INTERACTIVE\n");
@@ -656,7 +677,7 @@ extern "C" void kernel_main() {
   process.mmap_begin = user_begin + 0x800000;
 #endif
   process.mmap_cursor = process.mmap_begin;
-#ifdef OSPLAY_RV64
+#if defined(OSPLAY_RV64) || defined(OSPLAY_VEXRISCV)
   process.mappings = {};
 #endif
   process.pid = 1;

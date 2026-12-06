@@ -8,7 +8,7 @@
 namespace osplay {
 
 struct
-#ifdef OSPLAY_RV64
+#if defined(OSPLAY_RV64) || defined(OSPLAY_VEXRISCV)
 alignas(16)
 #endif
 TrapFrame {
@@ -17,7 +17,7 @@ TrapFrame {
   uword mstatus;
   uword mcause;
   uword mtval;
-#ifdef OSPLAY_RV64
+#if defined(OSPLAY_RV64) || defined(OSPLAY_VEXRISCV)
   u64 fp[32];
   uword fcsr;
 #endif
@@ -32,6 +32,10 @@ TrapFrame {
 
 #ifdef OSPLAY_RV64
 static_assert(sizeof(TrapFrame) == 560);
+#elif defined(OSPLAY_VEXRISCV)
+static_assert(sizeof(TrapFrame) == 416);
+static_assert(__builtin_offsetof(TrapFrame, fp) == 144);
+static_assert(__builtin_offsetof(TrapFrame, fcsr) == 400);
 #elif !defined(OSPLAY_EXTREME_USERSPACE)
 static_assert(sizeof(TrapFrame) == 36 * sizeof(u32));
 #endif

@@ -4,12 +4,12 @@
 #include <osplay/net/interface.hpp>
 #include <osplay/net/socket.hpp>
 #include <osplay/scheduler.hpp>
-#ifdef OSPLAY_RV64
+#if defined(OSPLAY_RV64) || defined(OSPLAY_VEXRISCV)
 #include <osplay/memory/flat_mappings.hpp>
 #endif
 #ifdef OSPLAY_VENUS
-#ifndef OSPLAY_RV64
-#error OSPLAY_VENUS requires the RV64 Rocket port for its high DMA/model arenas
+#if !defined(OSPLAY_RV64) && !defined(OSPLAY_VEXRISCV)
+#error OSPLAY_VENUS requires a Venus platform memory layout
 #endif
 #include <osplay/abi/venus.hpp>
 #endif
@@ -23,7 +23,7 @@ inline constexpr u32 user_end = EC_BUS_BYTES * EC_BANK_WORDS * EC_BANKS;
 extern u32 user_stack_top;
 extern u32 user_heap_end;
 #else
-#ifdef OSPLAY_RV64
+#if defined(OSPLAY_RV64) || defined(OSPLAY_VEXRISCV)
 // The installed RV64 glibc uses medlow: keep flat userspace below 2 GiB.
 inline constexpr u32 ram_begin = 0x40000000;
 inline constexpr u32 user_begin = 0x41000000;
@@ -41,8 +41,14 @@ inline constexpr u32 user_stack_top = 0x81fff000;
 // userspace. Model allocations use the separate RV64 mmap arena.
 struct UserMemory {
   [[nodiscard]] constexpr bool contains(uword address, uword size) const {
-    return UserRange{user_begin, user_end}.contains(address, size) ||
+    const bool executable = UserRange{user_begin, user_end}.contains(address, size);
+#ifdef OSPLAY_VEXRISCV
+    return executable || UserRange{abi::venus::heap_begin, abi::venus::heap_end}.contains(address, size) ||
+           UserRange{abi::venus::archive_begin, abi::venus::archive_end}.contains(address, size);
+#else
+    return executable ||
            UserRange{abi::venus::user_arena_begin, abi::venus::heap_end}.contains(address, size);
+#endif
   }
   [[nodiscard]] constexpr bool aligned(uword address, uword alignment) const {
     return UserRange{user_begin, user_end}.aligned(address, alignment);
@@ -50,7 +56,8 @@ struct UserMemory {
   [[nodiscard]] constexpr bool cache_access(u64 address, u64 bytes, u64 discard) const {
     const bool dma = address >= abi::venus::dma_begin && address <= abi::venus::dma_end &&
                      bytes <= abi::venus::dma_end - address;
-    return discard <= 1 && (dma || contains(address, bytes));
+    return discard <= 1 && (dma || (address <= ~uword{0} && bytes <= ~uword{0} &&
+                                    contains(address, bytes)));
   }
 };
 inline constexpr UserMemory user_memory{};
@@ -63,7 +70,7 @@ struct Process {
   uword mmap_begin;
   uword mmap_cursor;
   uword mutable_begin;
-#ifdef OSPLAY_RV64
+#if defined(OSPLAY_RV64) || defined(OSPLAY_VEXRISCV)
   memory::FlatMappings<> mappings;
 #endif
   u32 exit_code;

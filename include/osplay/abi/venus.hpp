@@ -10,6 +10,18 @@ inline constexpr uword cache_range = 0xf01;
 // Batches a strided DMA tile into one privilege transition, without flushing
 // unrelated cache lines between its rows. It never invalidates dirty data.
 inline constexpr uword cache_rows = 0xf03;
+#if defined(OSPLAY_VEXRISCV) || defined(VENUS_VEXRISCV)
+// The RV32 board maps 3 GiB of striped DDR starting at 0x40000000.
+inline constexpr uword heap_begin = 0x58000000;
+inline constexpr uword heap_end = 0x60000000;
+inline constexpr uword dma_begin = 0x60000000;
+inline constexpr uword dma_end = 0x64000000;
+inline constexpr uword archive_begin = 0x64000000;
+inline constexpr uword archive_end = 0xfc000000;
+inline constexpr uword archive_memory = 0xf04;
+inline constexpr uword mailbox_begin = 0x10001000;
+inline constexpr uword mailbox_size = 0x1000;
+#else
 inline constexpr u64 dma_begin = 6ULL << 30;
 inline constexpr u64 dma_end = 8ULL << 30;
 // Keep medlow executable/stack addresses below 2 GiB and put large allocations
@@ -39,6 +51,7 @@ static_assert(archive_begin < archive_end && (archive_begin & 0xfff) == 0);
 static_assert(heap_end <= dma_begin || archive_begin >= dma_end);
 #else
 inline constexpr u64 user_arena_begin = heap_begin;
+#endif
 #endif
 // Optional bootloader-initialized storage, not anonymous mmap memory. Enabled
 // only with OSPLAY_PRELOADED_MEMORY; ordinary allocations stop before it.

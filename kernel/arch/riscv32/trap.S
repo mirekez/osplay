@@ -1,4 +1,10 @@
+#ifdef OSPLAY_VEXRISCV
+.equ FRAME_SIZE, 416
+.equ FP_OFFSET, 144
+.equ FCSR_OFFSET, 400
+#else
 .equ FRAME_SIZE, 144
+#endif
 
 .section .text, "ax"
 .align 4
@@ -51,11 +57,31 @@ trap_entry:
   csrr t0, mtval
   sw t0, 140(sp)
 
+#ifdef OSPLAY_VEXRISCV
+  .set slot, FP_OFFSET
+  .irp freg,f0,f1,f2,f3,f4,f5,f6,f7,f8,f9,f10,f11,f12,f13,f14,f15,f16,f17,f18,f19,f20,f21,f22,f23,f24,f25,f26,f27,f28,f29,f30,f31
+    fsd \freg, slot(sp)
+    .set slot, slot + 8
+  .endr
+  csrr t0, fcsr
+  sw t0, FCSR_OFFSET(sp)
+#endif
+
   mv a0, sp
   call trap_handler
 #ifdef OSPLAY_ROCKET
   /* exec and signal trampolines can have written instruction memory. */
   fence.i
+#endif
+
+#ifdef OSPLAY_VEXRISCV
+  .set slot, FP_OFFSET
+  .irp freg,f0,f1,f2,f3,f4,f5,f6,f7,f8,f9,f10,f11,f12,f13,f14,f15,f16,f17,f18,f19,f20,f21,f22,f23,f24,f25,f26,f27,f28,f29,f30,f31
+    fld \freg, slot(sp)
+    .set slot, slot + 8
+  .endr
+  lw t0, FCSR_OFFSET(sp)
+  csrw fcsr, t0
 #endif
 
   lw t0, 128(sp)
