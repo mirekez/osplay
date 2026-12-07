@@ -4,6 +4,10 @@
 
 namespace osplay::arch::vexriscv {
 
+inline void synchronize_instructions() {
+  asm volatile("fence rw, rw; fence.i" ::: "memory");
+}
+
 // FLD/FSD preserve all bits in one access over the 64-bit data port.
 inline u64 read_mmio64(const volatile u64* address) {
   u64 value;

@@ -2,6 +2,9 @@
 #include <drivers/fs/root.hpp>
 #include <drivers/uart/uart.hpp>
 #include <osplay/kernel.hpp>
+#ifdef OSPLAY_VEXRISCV
+#include <osplay/arch/vexriscv.hpp>
+#endif
 #ifdef OSPLAY_VENUS
 #include <osplay/abi/venus.hpp>
 #endif
@@ -872,6 +875,9 @@ extern "C" void trap_handler(osplay::TrapFrame* frame) {
   if (frame->mcause == user_ecall) {
     frame->x[10] = static_cast<uword>(dispatch_syscall(*frame));
     if (process.image_replaced) {
+#ifdef OSPLAY_VEXRISCV
+      arch::vexriscv::synchronize_instructions();
+#endif
       process.image_replaced = false;
     } else {
       frame->mepc += 4;

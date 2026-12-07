@@ -3672,6 +3672,9 @@ void deliver_pending_signal_impl(TrapFrame& frame) {
         resume_after_child_exit(frame, signal)) {
       // The interrupted syscall is already complete. The restored frame
       // belongs to the parent and can return directly to user mode.
+#ifdef OSPLAY_VEXRISCV
+      arch::vexriscv::synchronize_instructions();
+#endif
       process.image_replaced = false;
       return;
     }
@@ -3715,6 +3718,9 @@ void deliver_pending_signal_impl(TrapFrame& frame) {
   // the signal frame (the flat user mapping is executable in this profile).
   signal_frame->return_trampoline[0] = 0x08b00893;  // li a7, 139
   signal_frame->return_trampoline[1] = 0x00000073;  // ecall
+#ifdef OSPLAY_VEXRISCV
+  arch::vexriscv::synchronize_instructions();
+#endif
   constexpr u32 signal_action_siginfo = 4;
   constexpr u32 signal_action_nodefer = 0x40000000;
   u64 handler_mask = signals.blocked() | action.mask;

@@ -69,7 +69,7 @@ trap_entry:
 
   mv a0, sp
   call trap_handler
-#ifdef OSPLAY_ROCKET
+#if defined(OSPLAY_ROCKET) && !defined(OSPLAY_VEXRISCV)
   /* exec and signal trampolines can have written instruction memory. */
   fence.i
 #endif
